@@ -1,0 +1,443 @@
+// The package `crypto`: the safe layer, what programs use.
+//
+// Written by hand over raw.hkl, which `hklc bind` made of c/crypto.h. The work is done
+// by Monocypher 4.0.3 (audited, https://monocypher.org), a public-domain SHA-256 and
+// the system's generator of random bytes. Nothing here is cryptography written anew.
+//
+// - Random bytes: `fill_random`, `random_bytes`, `random_key`.
+// - Hashes: `sha256`, `sha512`, `blake2b`, and `Sha256`, `Sha512`, `Blake2b` for data
+//   given in pieces.
+// - Message authentication: `hmac_sha256`, `hmac_sha512`, `blake2b_keyed`.
+// - Keys from keys: `hkdf_sha512`. Keys from passwords: `argon2id`.
+// - Encryption with a key both sides know (XChaCha20-Poly1305): `encrypt` and
+//   `decrypt`, or `encrypt_with_nonce` and `decrypt_with_nonce`.
+// - Key exchange (X25519): `x25519_public_key`, `x25519_shared`.
+// - Signatures (Ed25519): `ed25519_keys`, `ed25519_sign`, `ed25519_verify`.
+// - Secrets: `equal_in_constant_time`, `wipe`.
+
+import std::list;
+import std::memory;
+import raw;
+
+public enum CryptoError {
+    // The system gave no random bytes.
+    NoRandomBytes,
+    // What was to be decrypted was changed, was cut short, or was made with another
+    // key, nonce or associated data. Nothing of it is given back.
+    NotAuthentic,
+    // A value has the wrong size: a salt shorter than 8 bytes, a size of 0, and the
+    // like. The text says which.
+    WrongSize,
+}
+
+// ----- random bytes -----
+
+// Fills `into` with random bytes from the system's generator: BCryptGenRandom on
+// Windows, getrandom on Linux, arc4random_buf on macOS. They are fit for keys,
+// nonces and salts.
+public void!CryptoError fill_random(borrow uint8[] into) {
+    if (ref into).len() == 0 {
+        return;
+    }
+    int32 code = unsafe { hkl_crypto_random((borrow into).as_ptr(), (ref into).len() as uint64); };
+    if code != 0 {
+        return CryptoError::NoRandomBytes;
+    }
+    return;
+}
+
+// `count` random bytes.
+public List<uint8>!CryptoError random_bytes(copy int count) {
+    mut List<uint8> out = List::<uint8>::filled(copy count, 0);
+    fill_random((borrow out).as_mut_slice())?;
+    return out;
+}
+
+// A random key of 32 bytes, for `encrypt`, `hmac_sha256` or as the secret of
+// `x25519_public_key` and the seed of `ed25519_keys`.
+public uint8[32]!CryptoError random_key() {
+    mut uint8[32] key = [0; 32];
+    fill_random(borrow key)?;
+    return key;
+}
+
+// ----- secrets -----
+
+// Whether `a` and `b` hold the same bytes, in a time that depends only on their
+// lengths: comparing a MAC with `==` would tell an attacker how many of its first
+// bytes were right.
+public bool equal_in_constant_time(ref uint8[] a, ref uint8[] b) {
+    if (ref a).len() != (ref b).len() {
+        return false;
+    }
+    mut uint8 difference = 0;
+    for (int i in 0..(ref a).len()) {
+        difference = difference | (a[i] ^ b[i]);
+    }
+    return difference == 0;
+}
+
+// Overwrites a secret with zeros in a way the C compiler does not leave out.
+public void wipe(borrow uint8[] secret) {
+    if (ref secret).len() == 0 {
+        return;
+    }
+    unsafe {
+        crypto_wipe((borrow secret).as_ptr(), (ref secret).len() as uint64);
+    }
+}
+
+// ----- hashes -----
+
+// The SHA-256 of `data` (FIPS 180-4).
+public uint8[32] sha256(ref uint8[] data) {
+    mut Sha256 hasher = new Sha256();
+    (borrow hasher).update(ref data);
+    return (borrow hasher).finish();
+}
+
+// SHA-256 of data given in pieces: `update` with each, then `finish`.
+public type Sha256 {
+    SHA256_CTX context;
+}
+
+extend Sha256 {
+    public Sha256 new() {
+        mut SHA256_CTX context = new SHA256_CTX();
+        unsafe {
+            sha256_init((borrow context) as ptr<SHA256_CTX>);
+        }
+        return Sha256 { context = move context; };
+    }
+
+    public void update(borrow self, ref uint8[] data) {
+        if (ref data).len() == 0 {
+            return;
+        }
+        unsafe {
+            sha256_update((borrow self.context) as ptr<SHA256_CTX>, (ref data).as_ptr(), (ref data).len() as uint64);
+        }
+    }
+
+    // The hash of all that was given. The hasher starts again empty.
+    public uint8[32] finish(borrow self) {
+        mut uint8[32] hash = [0; 32];
+        unsafe {
+            sha256_final((borrow self.context) as ptr<SHA256_CTX>, (borrow hash) as ptr<uint8>);
+            sha256_init((borrow self.context) as ptr<SHA256_CTX>);
+        }
+        return hash;
+    }
+}
+
+// The SHA-512 of `data` (FIPS 180-4).
+public uint8[64] sha512(ref uint8[] data) {
+    mut uint8[64] hash = [0; 64];
+    unsafe {
+        crypto_sha512((borrow hash) as ptr<uint8>, (ref data).as_ptr(), (ref data).len() as uint64);
+    }
+    return hash;
+}
+
+// SHA-512 of data given in pieces.
+public type Sha512 {
+    Crypto_sha512_ctx context;
+}
+
+extend Sha512 {
+    public Sha512 new() {
+        mut Crypto_sha512_ctx context = new Crypto_sha512_ctx();
+        unsafe {
+            crypto_sha512_init((borrow context) as ptr<Crypto_sha512_ctx>);
+        }
+        return Sha512 { context = move context; };
+    }
+
+    public void update(borrow self, ref uint8[] data) {
+        unsafe {
+            crypto_sha512_update((borrow self.context) as ptr<Crypto_sha512_ctx>, (ref data).as_ptr(), (ref data).len() as uint64);
+        }
+    }
+
+    // The hash of all that was given. The hasher starts again empty.
+    public uint8[64] finish(borrow self) {
+        mut uint8[64] hash = [0; 64];
+        unsafe {
+            crypto_sha512_final((borrow self.context) as ptr<Crypto_sha512_ctx>, (borrow hash) as ptr<uint8>);
+            crypto_sha512_init((borrow self.context) as ptr<Crypto_sha512_ctx>);
+        }
+        return hash;
+    }
+}
+
+// The BLAKE2b of `data`, 64 bytes (RFC 7693): as strong as SHA-512 and faster.
+public uint8[64] blake2b(ref uint8[] data) {
+    mut uint8[64] hash = [0; 64];
+    unsafe {
+        crypto_blake2b((borrow hash) as ptr<uint8>, 64, (ref data).as_ptr(), (ref data).len() as uint64);
+    }
+    return hash;
+}
+
+// The BLAKE2b of `data` with a key of 1 to 64 bytes: a message authentication code,
+// as `hmac_sha512` is, from one pass of the hash.
+public uint8[64]!CryptoError blake2b_keyed(ref uint8[] key, ref uint8[] data) {
+    if (ref key).len() == 0 || (ref key).len() > 64 {
+        return CryptoError::WrongSize;
+    }
+    mut uint8[64] hash = [0; 64];
+    unsafe {
+        crypto_blake2b_keyed((borrow hash) as ptr<uint8>, 64, (ref key).as_ptr(), (ref key).len() as uint64, (ref data).as_ptr(), (ref data).len() as uint64);
+    }
+    return hash;
+}
+
+// BLAKE2b of data given in pieces.
+public type Blake2b {
+    Crypto_blake2b_ctx context;
+}
+
+extend Blake2b {
+    public Blake2b new() {
+        mut Crypto_blake2b_ctx context = new Crypto_blake2b_ctx();
+        unsafe {
+            crypto_blake2b_init((borrow context) as ptr<Crypto_blake2b_ctx>, 64);
+        }
+        return Blake2b { context = move context; };
+    }
+
+    public void update(borrow self, ref uint8[] data) {
+        unsafe {
+            crypto_blake2b_update((borrow self.context) as ptr<Crypto_blake2b_ctx>, (ref data).as_ptr(), (ref data).len() as uint64);
+        }
+    }
+
+    // The hash of all that was given. The hasher starts again empty.
+    public uint8[64] finish(borrow self) {
+        mut uint8[64] hash = [0; 64];
+        unsafe {
+            crypto_blake2b_final((borrow self.context) as ptr<Crypto_blake2b_ctx>, (borrow hash) as ptr<uint8>);
+            crypto_blake2b_init((borrow self.context) as ptr<Crypto_blake2b_ctx>, 64);
+        }
+        return hash;
+    }
+}
+
+// ----- message authentication -----
+
+// The HMAC-SHA256 of `data` with `key` (RFC 2104): proves that `data` comes from
+// someone who knows the key. Compare two of them with `equal_in_constant_time`.
+public uint8[32] hmac_sha256(ref uint8[] key, ref uint8[] data) {
+    // A key longer than a block is hashed first; a shorter one is filled with zeros.
+    mut uint8[64] block = [0; 64];
+    if (ref key).len() > 64 {
+        uint8[32] short_key = sha256(ref key);
+        for (int i in 0..32) {
+            block[i] = copy short_key[i];
+        }
+    } else {
+        for (int i in 0..(ref key).len()) {
+            block[i] = copy key[i];
+        }
+    }
+    mut uint8[64] inner_pad = [0; 64];
+    mut uint8[64] outer_pad = [0; 64];
+    for (int i in 0..64) {
+        inner_pad[i] = block[i] ^ 54;
+        outer_pad[i] = block[i] ^ 92;
+    }
+    mut Sha256 inner = new Sha256();
+    (borrow inner).update(ref inner_pad);
+    (borrow inner).update(ref data);
+    uint8[32] inner_hash = (borrow inner).finish();
+    mut Sha256 outer = new Sha256();
+    (borrow outer).update(ref outer_pad);
+    (borrow outer).update(ref inner_hash);
+    wipe(borrow block);
+    wipe(borrow inner_pad);
+    wipe(borrow outer_pad);
+    return (borrow outer).finish();
+}
+
+// The HMAC-SHA512 of `data` with `key` (RFC 2104).
+public uint8[64] hmac_sha512(ref uint8[] key, ref uint8[] data) {
+    mut uint8[64] mac = [0; 64];
+    unsafe {
+        crypto_sha512_hmac((borrow mac) as ptr<uint8>, (ref key).as_ptr(), (ref key).len() as uint64, (ref data).as_ptr(), (ref data).len() as uint64);
+    }
+    return mac;
+}
+
+// ----- keys from keys and from passwords -----
+
+// `size` bytes of keys made from the key material `secret` (HKDF with SHA-512, RFC
+// 5869): `salt` may be empty, `info` tells keys for different uses apart. `size` is 1
+// to 16320.
+public List<uint8>!CryptoError hkdf_sha512(ref uint8[] secret, ref uint8[] salt, ref uint8[] info, copy int size) {
+    if size < 1 || size > 255 * 64 {
+        return CryptoError::WrongSize;
+    }
+    mut List<uint8> out = List::<uint8>::filled(copy size, 0);
+    unsafe {
+        crypto_sha512_hkdf((borrow out).as_ptr(), size as uint64, (ref secret).as_ptr(), (ref secret).len() as uint64, (ref salt).as_ptr(), (ref salt).len() as uint64, (ref info).as_ptr(), (ref info).len() as uint64);
+    }
+    return out;
+}
+
+// How much work `argon2id` makes: memory in KiB, and passes over it. More of either
+// makes each guess of an attacker cost more, and each check of a password as well.
+public type PasswordCost {
+    public int memory_kib;
+    public int passes;
+}
+
+// What RFC 9106 recommends where 64 MiB can be used: 64 MiB and 3 passes.
+public PasswordCost recommended_password_cost() {
+    return PasswordCost { memory_kib = 65536; passes = 3; };
+}
+
+// A key of 32 bytes from a password, with Argon2id (RFC 9106): to store a password,
+// keep the salt (16 random bytes) and this hash, and compare with
+// `equal_in_constant_time` when it is typed again. Slow on purpose.
+public uint8[32]!CryptoError argon2id(ref uint8[] password, ref uint8[] salt, ref PasswordCost cost) {
+    if (ref salt).len() < 8 {
+        return CryptoError::WrongSize;
+    }
+    if cost.memory_kib < 8 || cost.passes < 1 {
+        return CryptoError::WrongSize;
+    }
+    mut List<uint8> work_area = List::<uint8>::filled(cost.memory_kib * 1024, 0);
+    mut uint8[32] hash = [0; 32];
+    // 2: Argon2id. One lane: Monocypher runs on one thread.
+    Crypto_argon2_config config = Crypto_argon2_config { algorithm = 2; nb_blocks = cost.memory_kib as uint32; nb_passes = cost.passes as uint32; nb_lanes = 1; };
+    Crypto_argon2_inputs inputs = Crypto_argon2_inputs { pass = (ref password).as_ptr(); salt = (ref salt).as_ptr(); pass_size = (ref password).len() as uint32; salt_size = (ref salt).len() as uint32; };
+    unsafe {
+        crypto_argon2((borrow hash) as ptr<uint8>, 32, (borrow work_area).as_ptr(), copy config, copy inputs, copy crypto_argon2_no_extras);
+    }
+    wipe((borrow work_area).as_mut_slice());
+    return hash;
+}
+
+// ----- encryption with a shared key -----
+
+// How many bytes `encrypt` adds to the text: the nonce (24) and the tag (16).
+public const int encrypt_overhead = 40;
+
+// `plain` encrypted with `key` (XChaCha20-Poly1305): a random nonce, the cipher
+// text, and the tag that `decrypt` checks. The nonce is random and 24 bytes long, so
+// one key can encrypt any number of messages.
+public List<uint8>!CryptoError encrypt(ref uint8[32] key, ref uint8[] plain) {
+    List<uint8> nothing = new List<uint8>();
+    mut uint8[24] nonce = [0; 24];
+    fill_random(borrow nonce)?;
+    List<uint8> sealed = encrypt_with_nonce(ref key, ref nonce, (ref nothing).as_slice(), ref plain);
+    mut List<uint8> out = new List<uint8>();
+    for (int i in 0..24) {
+        (borrow out).push(copy nonce[i]);
+    }
+    for (int i in 0..(ref sealed).len()) {
+        (borrow out).push(copy sealed[i]);
+    }
+    return out;
+}
+
+// What `encrypt` made, decrypted. `CryptoError::NotAuthentic` if it was changed or
+// made with another key.
+public List<uint8>!CryptoError decrypt(ref uint8[32] key, ref uint8[] sealed) {
+    if (ref sealed).len() < encrypt_overhead {
+        return CryptoError::NotAuthentic;
+    }
+    List<uint8> nothing = new List<uint8>();
+    mut uint8[24] nonce = [0; 24];
+    for (int i in 0..24) {
+        nonce[i] = copy sealed[i];
+    }
+    return decrypt_with_nonce(ref key, ref nonce, (ref nothing).as_slice(), ref sealed[24..(ref sealed).len()]);
+}
+
+// `plain` encrypted with `key` and `nonce`: the cipher text followed by the tag of 16
+// bytes. `associated` is data that is not encrypted but checked with it, such as a
+// header; it may be empty. A nonce must never be used twice with one key.
+public List<uint8> encrypt_with_nonce(ref uint8[32] key, ref uint8[24] nonce, ref uint8[] associated, ref uint8[] plain) {
+    int size = (ref plain).len();
+    mut List<uint8> out = List::<uint8>::filled(size + 16, 0);
+    ptr<uint8> start = (borrow out).as_ptr();
+    unsafe {
+        crypto_aead_lock(copy start, ((start as int) + size) as ptr<uint8>, (ref key) as ptr<uint8>, (ref nonce) as ptr<uint8>, (ref associated).as_ptr(), (ref associated).len() as uint64, (ref plain).as_ptr(), size as uint64);
+    }
+    return out;
+}
+
+// What `encrypt_with_nonce` made, decrypted, with the same key, nonce and associated
+// data. `CryptoError::NotAuthentic` if anything of them differs.
+public List<uint8>!CryptoError decrypt_with_nonce(ref uint8[32] key, ref uint8[24] nonce, ref uint8[] associated, ref uint8[] sealed) {
+    if (ref sealed).len() < 16 {
+        return CryptoError::NotAuthentic;
+    }
+    int size = (ref sealed).len() - 16;
+    mut List<uint8> out = List::<uint8>::filled(copy size, 0);
+    ptr<uint8> text = (ref sealed).as_ptr();
+    int32 code = unsafe { crypto_aead_unlock((borrow out).as_ptr(), ((text as int) + size) as ptr<uint8>, (ref key) as ptr<uint8>, (ref nonce) as ptr<uint8>, (ref associated).as_ptr(), (ref associated).len() as uint64, copy text, size as uint64); };
+    if code != 0 {
+        return CryptoError::NotAuthentic;
+    }
+    return out;
+}
+
+// ----- key exchange -----
+
+// The public key of an X25519 secret key of 32 random bytes (`random_key`).
+public uint8[32] x25519_public_key(ref uint8[32] secret) {
+    mut uint8[32] public_key = [0; 32];
+    unsafe {
+        crypto_x25519_public_key((borrow public_key) as ptr<uint8>, (ref secret) as ptr<uint8>);
+    }
+    return public_key;
+}
+
+// The secret that both sides get from their own secret key and the other's public
+// key (RFC 7748). It is not a key yet: hash it, with both public keys, into one, as in
+// `blake2b` of the secret followed by the two public keys.
+public uint8[32] x25519_shared(ref uint8[32] secret, ref uint8[32] their_public_key) {
+    mut uint8[32] shared = [0; 32];
+    unsafe {
+        crypto_x25519((borrow shared) as ptr<uint8>, (ref secret) as ptr<uint8>, (ref their_public_key) as ptr<uint8>);
+    }
+    return shared;
+}
+
+// ----- signatures -----
+
+// The keys of an Ed25519 signer: the secret key signs, the public key checks.
+public type SigningKeys {
+    public uint8[64] secret_key;
+    public uint8[32] public_key;
+}
+
+// The Ed25519 keys made from a seed of 32 random bytes (`random_key`); the same seed
+// gives the same keys (RFC 8032).
+public SigningKeys ed25519_keys(ref uint8[32] seed) {
+    mut uint8[32] seed_copy = copy seed;
+    mut uint8[64] secret_key = [0; 64];
+    mut uint8[32] public_key = [0; 32];
+    // Monocypher wipes the seed it is given.
+    unsafe {
+        crypto_ed25519_key_pair((borrow secret_key) as ptr<uint8>, (borrow public_key) as ptr<uint8>, (borrow seed_copy) as ptr<uint8>);
+    }
+    return SigningKeys { secret_key = copy secret_key; public_key = copy public_key; };
+}
+
+// The Ed25519 signature of `message` (RFC 8032).
+public uint8[64] ed25519_sign(ref uint8[64] secret_key, ref uint8[] message) {
+    mut uint8[64] signature = [0; 64];
+    unsafe {
+        crypto_ed25519_sign((borrow signature) as ptr<uint8>, (ref secret_key) as ptr<uint8>, (ref message).as_ptr(), (ref message).len() as uint64);
+    }
+    return signature;
+}
+
+// Whether `signature` is one of `message` by the secret key of `public_key`.
+public bool ed25519_verify(ref uint8[64] signature, ref uint8[32] public_key, ref uint8[] message) {
+    int32 code = unsafe { crypto_ed25519_check((ref signature) as ptr<uint8>, (ref public_key) as ptr<uint8>, (ref message).as_ptr(), (ref message).len() as uint64); };
+    return code == 0;
+}

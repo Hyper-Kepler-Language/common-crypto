@@ -1,0 +1,202 @@
+// The safe layer against the test vectors of the standards (FIPS 180-4, RFC 7693,
+// RFC 4231, RFC 7748, RFC 8032), and what can only be checked by round trips.
+
+import std::list;
+import std::string;
+import std::test;
+import std::text;
+import lib;
+
+// The bytes as lowercase hexadecimal.
+String hex(ref uint8[] bytes) {
+    str digits = "0123456789abcdef";
+    mut String out = new String("");
+    for (int i in 0..(ref bytes).len()) {
+        int byte = bytes[i] as int;
+        (borrow out).push_byte((ref digits).byte(byte / 16));
+        (borrow out).push_byte((ref digits).byte(byte % 16));
+    }
+    return out;
+}
+
+// The bytes written as hexadecimal.
+List<uint8> unhex(ref str text) {
+    mut List<uint8> out = new List<uint8>();
+    for (int i in 0..(ref text).len() / 2) {
+        int high = digit((ref text).byte(i * 2));
+        int low = digit((ref text).byte(i * 2 + 1));
+        (borrow out).push((high * 16 + low) as uint8);
+    }
+    return out;
+}
+
+int digit(copy uint8 c) {
+    if c >= '0' as uint8 && c <= '9' as uint8 {
+        return (c - '0' as uint8) as int;
+    }
+    return (c - 'a' as uint8) as int + 10;
+}
+
+uint8[32] array32(ref str text) {
+    List<uint8> bytes = unhex(ref text);
+    mut uint8[32] out = [0; 32];
+    for (int i in 0..32) {
+        out[i] = copy bytes[i];
+    }
+    return out;
+}
+
+void check_hex(ref uint8[] found, ref str wanted, ref str what) {
+    String shown = hex(ref found);
+    String expected = new String(ref wanted);
+    check_equal(ref shown, ref expected, ref what);
+}
+
+void test_sha256() {
+    check_hex(sha256("abc".as_bytes()), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "SHA-256 of abc");
+    check_hex(sha256("".as_bytes()), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "SHA-256 of nothing");
+    check_hex(sha256("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".as_bytes()), "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1", "SHA-256 of two blocks");
+    mut Sha256 pieces = new Sha256();
+    (borrow pieces).update("abcdbcdecdefdefgefgh".as_bytes());
+    (borrow pieces).update("fghighijhijkijkljklmklmnlmnomnopnopq".as_bytes());
+    check_hex((borrow pieces).finish(), "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1", "SHA-256 in pieces");
+}
+
+void test_sha512() {
+    check_hex(sha512("abc".as_bytes()), "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f", "SHA-512 of abc");
+    mut Sha512 pieces = new Sha512();
+    (borrow pieces).update("a".as_bytes());
+    (borrow pieces).update("bc".as_bytes());
+    check_hex((borrow pieces).finish(), "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f", "SHA-512 in pieces");
+}
+
+void test_blake2b() {
+    check_hex(blake2b("abc".as_bytes()), "ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923", "BLAKE2b of abc");
+    mut Blake2b pieces = new Blake2b();
+    (borrow pieces).update("ab".as_bytes());
+    (borrow pieces).update("c".as_bytes());
+    check_hex((borrow pieces).finish(), "ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923", "BLAKE2b in pieces");
+    switch by blake2b_keyed("".as_bytes(), "abc".as_bytes()) {
+        ok mac => { fail("an empty key is refused"); }
+        error failed => { check(failed == CryptoError::WrongSize, "an empty key is the wrong size"); }
+    }
+}
+
+void test_hmac() {
+    // RFC 4231, cases 2 and 6.
+    check_hex(hmac_sha256("Jefe".as_bytes(), "what do ya want for nothing?".as_bytes()), "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843", "HMAC-SHA256, RFC 4231 case 2");
+    check_hex(hmac_sha512("Jefe".as_bytes(), "what do ya want for nothing?".as_bytes()), "164b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea2505549758bf75c05a994a6d034f65f8f0e6fdcaeab1a34d4a6b4b636e070a38bce737", "HMAC-SHA512, RFC 4231 case 2");
+    mut List<uint8> long_key = new List<uint8>();
+    for (int i in 0..131) {
+        (borrow long_key).push(170);
+    }
+    check_hex(hmac_sha256((ref long_key).as_slice(), "Test Using Larger Than Block-Size Key - Hash Key First".as_bytes()), "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54", "HMAC-SHA256 with a long key, RFC 4231 case 6");
+}
+
+void test_x25519() {
+    // RFC 7748, 6.1.
+    uint8[32] alice = array32("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
+    uint8[32] bob = array32("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb");
+    uint8[32] alice_public = x25519_public_key(ref alice);
+    uint8[32] bob_public = x25519_public_key(ref bob);
+    check_hex(ref alice_public, "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a", "X25519 public key of Alice");
+    check_hex(ref bob_public, "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f", "X25519 public key of Bob");
+    check_hex(x25519_shared(ref alice, ref bob_public), "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742", "X25519 shared, Alice's side");
+    check_hex(x25519_shared(ref bob, ref alice_public), "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742", "X25519 shared, Bob's side");
+}
+
+void test_ed25519() {
+    // RFC 8032, 7.1, test 1: the empty message.
+    uint8[32] seed = array32("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60");
+    SigningKeys keys = ed25519_keys(ref seed);
+    check_hex(ref keys.public_key, "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a", "Ed25519 public key");
+    uint8[] empty = "".as_bytes();
+    uint8[64] signature = ed25519_sign(ref keys.secret_key, ref empty);
+    check_hex(ref signature, "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b", "Ed25519 signature");
+    check(ed25519_verify(ref signature, ref keys.public_key, ref empty), "the signature checks");
+    check(!ed25519_verify(ref signature, ref keys.public_key, "x".as_bytes()), "not for another message");
+    mut uint8[64] changed = copy signature;
+    changed[0] = changed[0] ^ 1;
+    check(!ed25519_verify(ref changed, ref keys.public_key, ref empty), "not when changed");
+}
+
+void!CryptoError test_encrypt() {
+    uint8[32] key = random_key()?;
+    uint8[] text = "fn main() { return 0; }".as_bytes();
+    List<uint8> sealed = encrypt(ref key, ref text)?;
+    check_equal(ref (ref sealed).len(), ref ((ref text).len() + encrypt_overhead), "nonce and tag are added");
+    List<uint8> back = decrypt(ref key, (ref sealed).as_slice())?;
+    check_hex((ref back).as_slice(), ref hex(ref text), "decrypt gives the text back");
+    // Changed anywhere, or with another key, it is refused.
+    mut List<uint8> changed = deep sealed;
+    changed[30] = changed[30] ^ 1;
+    switch by decrypt(ref key, (ref changed).as_slice()) {
+        ok found => { fail("a changed text is refused"); }
+        error failed => { check(failed == CryptoError::NotAuthentic, "a changed text is not authentic"); }
+    }
+    uint8[32] other = random_key()?;
+    switch by decrypt(ref other, (ref sealed).as_slice()) {
+        ok found => { fail("another key is refused"); }
+        error failed => { check(failed == CryptoError::NotAuthentic, "another key is not authentic"); }
+    }
+    List<uint8> again = encrypt(ref key, ref text)?;
+    check(!equal_in_constant_time((ref again).as_slice(), (ref sealed).as_slice()), "each encryption has its own nonce");
+    return;
+}
+
+void!CryptoError test_encrypt_with_nonce() {
+    uint8[32] key = array32("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f");
+    mut uint8[24] nonce = [0; 24];
+    for (int i in 0..24) {
+        nonce[i] = (64 + i) as uint8;
+    }
+    uint8[] header = "header".as_bytes();
+    uint8[] text = "secret".as_bytes();
+    List<uint8> sealed = encrypt_with_nonce(ref key, ref nonce, ref header, ref text);
+    List<uint8> back = decrypt_with_nonce(ref key, ref nonce, ref header, (ref sealed).as_slice())?;
+    check_hex((ref back).as_slice(), ref hex(ref text), "decrypt_with_nonce gives the text back");
+    switch by decrypt_with_nonce(ref key, ref nonce, "other".as_bytes(), (ref sealed).as_slice()) {
+        ok found => { fail("other associated data is refused"); }
+        error failed => { check(failed == CryptoError::NotAuthentic, "other associated data is not authentic"); }
+    }
+    return;
+}
+
+void!CryptoError test_hkdf() {
+    List<uint8> first = hkdf_sha512("key".as_bytes(), "salt".as_bytes(), "files".as_bytes(), 42)?;
+    List<uint8> second = hkdf_sha512("key".as_bytes(), "salt".as_bytes(), "files".as_bytes(), 42)?;
+    List<uint8> other = hkdf_sha512("key".as_bytes(), "salt".as_bytes(), "names".as_bytes(), 42)?;
+    check_equal(ref (ref first).len(), 42, "42 bytes");
+    check(equal_in_constant_time((ref first).as_slice(), (ref second).as_slice()), "the same input gives the same keys");
+    check(!equal_in_constant_time((ref first).as_slice(), (ref other).as_slice()), "other info gives other keys");
+    return;
+}
+
+void!CryptoError test_argon2id() {
+    PasswordCost light = PasswordCost { memory_kib = 64; passes = 2; };
+    uint8[32] first = argon2id("password".as_bytes(), "somesalt".as_bytes(), ref light)?;
+    uint8[32] second = argon2id("password".as_bytes(), "somesalt".as_bytes(), ref light)?;
+    uint8[32] other = argon2id("password".as_bytes(), "othersalt".as_bytes(), ref light)?;
+    check(equal_in_constant_time(ref first, ref second), "the same password and salt give the same key");
+    check(!equal_in_constant_time(ref first, ref other), "another salt gives another key");
+    switch by argon2id("password".as_bytes(), "short".as_bytes(), ref light) {
+        ok found => { fail("a salt of 5 bytes is refused"); }
+        error failed => { check(failed == CryptoError::WrongSize, "a short salt is the wrong size"); }
+    }
+    return;
+}
+
+void!CryptoError test_random_and_secrets() {
+    List<uint8> a = random_bytes(32)?;
+    List<uint8> b = random_bytes(32)?;
+    check(!equal_in_constant_time((ref a).as_slice(), (ref b).as_slice()), "two random keys differ");
+    check(equal_in_constant_time("same".as_bytes(), "same".as_bytes()), "equal bytes are equal");
+    check(!equal_in_constant_time("same".as_bytes(), "sane".as_bytes()), "different bytes are not");
+    check(!equal_in_constant_time("same".as_bytes(), "sam".as_bytes()), "different lengths are not");
+    mut List<uint8> secret = deep a;
+    wipe((borrow secret).as_mut_slice());
+    for (int i in 0..32) {
+        check(secret[i] == 0, "wipe leaves zeros");
+    }
+    return;
+}
