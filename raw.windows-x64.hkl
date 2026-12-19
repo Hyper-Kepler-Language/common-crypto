@@ -4,7 +4,7 @@
 //
 //   hklc bind c/crypto.h -o . --target x86_64-pc-windows-msvc --name crypto --check
 //
-// C compiler: clang version 22.1.8 (https://github.com/llvm/llvm-project ca7933e47d3a3451d81e72ac174dcb5aa28b59d1)
+// C compiler: clang version 20.1.8
 // Target: x86_64-pc-windows-msvc. It is made for this target: the size of C's `long`,
 // whether `char` has a sign and the layout of structs differ between systems. So it is
 // raw.windows-x64.hkl, the file of the module `raw` that `import raw;` takes when a
