@@ -4,7 +4,7 @@
 //
 //   hklc bind c/crypto.h -o . --target x86_64-pc-windows-msvc --name crypto --check
 //
-// C compiler: clang version 20.1.8
+// C compiler: clang version 22.1.8 (https://github.com/llvm/llvm-project ca7933e47d3a3451d81e72ac174dcb5aa28b59d1)
 // Target: x86_64-pc-windows-msvc. It is made for this target: the size of C's `long`,
 // whether `char` has a sign and the layout of structs differ between systems. So it is
 // raw.windows-x64.hkl, the file of the module `raw` that `import raw;` takes when a
@@ -121,6 +121,13 @@ public const int32 crypto_argon2_d = 0;   // CRYPTO_ARGON2_D
 public const int32 crypto_argon2_i = 1;   // CRYPTO_ARGON2_I
 public const int32 crypto_argon2_id = 2;   // CRYPTO_ARGON2_ID
 public const int32 sha256_block_size = 32;   // SHA256_BLOCK_SIZE
+public const int32 hkl_mlkem768_public_key_bytes = 1184;   // HKL_MLKEM768_PUBLIC_KEY_BYTES
+public const int32 hkl_mlkem768_secret_key_bytes = 2400;   // HKL_MLKEM768_SECRET_KEY_BYTES
+public const int32 hkl_mlkem768_ciphertext_bytes = 1088;   // HKL_MLKEM768_CIPHERTEXT_BYTES
+public const int32 hkl_mlkem768_shared_bytes = 32;   // HKL_MLKEM768_SHARED_BYTES
+public const int32 hkl_mldsa65_public_key_bytes = 1952;   // HKL_MLDSA65_PUBLIC_KEY_BYTES
+public const int32 hkl_mldsa65_secret_key_bytes = 4032;   // HKL_MLDSA65_SECRET_KEY_BYTES
+public const int32 hkl_mldsa65_signature_bytes = 3309;   // HKL_MLDSA65_SIGNATURE_BYTES
 
 // ----- functions -----
 
@@ -187,6 +194,12 @@ public extern "C" {
     void sha256_init(copy ptr<SHA256_CTX> ctx);
     void sha256_update(copy ptr<SHA256_CTX> ctx, copy ptr<SHA256_BYTE> data, copy uint64 len);
     void sha256_final(copy ptr<SHA256_CTX> ctx, copy ptr<SHA256_BYTE> hash);
+    int32 hkl_mlkem768_keypair(copy ptr<uint8> public_key, copy ptr<uint8> secret_key);
+    int32 hkl_mlkem768_encapsulate(copy ptr<uint8> ciphertext, copy ptr<uint8> shared, copy ptr<uint8> public_key);
+    int32 hkl_mlkem768_decapsulate(copy ptr<uint8> shared, copy ptr<uint8> ciphertext, copy ptr<uint8> secret_key);
+    int32 hkl_mldsa65_keypair(copy ptr<uint8> public_key, copy ptr<uint8> secret_key);
+    int32 hkl_mldsa65_sign(copy ptr<uint8> signature, copy ptr<uint8> message, copy uint64 message_size, copy ptr<uint8> context, copy uint64 context_size, copy ptr<uint8> secret_key);
+    int32 hkl_mldsa65_verify(copy ptr<uint8> signature, copy ptr<uint8> message, copy uint64 message_size, copy ptr<uint8> context, copy uint64 context_size, copy ptr<uint8> public_key);
     int32 hkl_crypto_random(copy ptr<uint8> out, copy uint64 size);
 }
 

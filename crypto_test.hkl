@@ -200,3 +200,46 @@ void!CryptoError test_random_and_secrets() {
     }
     return;
 }
+
+void!CryptoError test_mlkem768() {
+    PostQuantumKeys keys = mlkem768_keys()?;
+    check_equal(ref (ref keys.public_key).len(), ref mlkem768_public_key_size, "public key size");
+    check_equal(ref (ref keys.secret_key).len(), ref mlkem768_secret_key_size, "secret key size");
+    Encapsulated sent = mlkem768_encapsulate((ref keys.public_key).as_slice())?;
+    check_equal(ref (ref sent.ciphertext).len(), ref mlkem768_ciphertext_size, "ciphertext size");
+    uint8[32] received = mlkem768_decapsulate((ref sent.ciphertext).as_slice(), (ref keys.secret_key).as_slice())?;
+    check(equal_in_constant_time(ref received, ref sent.shared), "both sides have the same secret");
+    mut List<uint8> changed = deep sent.ciphertext;
+    changed[5] = changed[5] ^ 1;
+    uint8[32] other = mlkem768_decapsulate((ref changed).as_slice(), (ref keys.secret_key).as_slice())?;
+    check(!equal_in_constant_time(ref other, ref sent.shared), "a changed ciphertext gives another secret");
+    PostQuantumKeys stranger = mlkem768_keys()?;
+    uint8[32] wrong = mlkem768_decapsulate((ref sent.ciphertext).as_slice(), (ref stranger.secret_key).as_slice())?;
+    check(!equal_in_constant_time(ref wrong, ref sent.shared), "another secret key gives another secret");
+    Encapsulated again = mlkem768_encapsulate((ref keys.public_key).as_slice())?;
+    check(!equal_in_constant_time(ref again.shared, ref sent.shared), "each encapsulation has its own secret");
+    switch by mlkem768_encapsulate("short".as_bytes()) {
+        ok made => { fail("a short public key is refused"); }
+        error failed => { check(failed == CryptoError::WrongSize, "a short public key is the wrong size"); }
+    }
+    return;
+}
+
+void!CryptoError test_mldsa65() {
+    PostQuantumKeys keys = mldsa65_keys()?;
+    check_equal(ref (ref keys.public_key).len(), ref mldsa65_public_key_size, "public key size");
+    uint8[] message = "commit 1e1dd18979d5".as_bytes();
+    uint8[] context = "kepler".as_bytes();
+    List<uint8> signature = mldsa65_sign((ref keys.secret_key).as_slice(), ref message, ref context)?;
+    check_equal(ref (ref signature).len(), ref mldsa65_signature_size, "signature size");
+    check(mldsa65_verify((ref signature).as_slice(), (ref keys.public_key).as_slice(), ref message, ref context), "the signature checks");
+    check(!mldsa65_verify((ref signature).as_slice(), (ref keys.public_key).as_slice(), "commit 2".as_bytes(), ref context), "not for another message");
+    check(!mldsa65_verify((ref signature).as_slice(), (ref keys.public_key).as_slice(), ref message, "other".as_bytes()), "not with another context");
+    mut List<uint8> changed = deep signature;
+    changed[100] = changed[100] ^ 1;
+    check(!mldsa65_verify((ref changed).as_slice(), (ref keys.public_key).as_slice(), ref message, ref context), "not when changed");
+    PostQuantumKeys stranger = mldsa65_keys()?;
+    check(!mldsa65_verify((ref signature).as_slice(), (ref stranger.public_key).as_slice(), ref message, ref context), "not with another public key");
+    check(!mldsa65_verify("short".as_bytes(), (ref keys.public_key).as_slice(), ref message, ref context), "a short signature is refused");
+    return;
+}

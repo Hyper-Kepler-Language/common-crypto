@@ -1,7 +1,7 @@
 [package]
 name = "crypto"
-version = "0.1.0"
+version = "0.2.0"
 
 [link]
-sources = ["c/monocypher.c", "c/monocypher-ed25519.c", "c/sha256.c", "c/random.c"]
+sources = ["c/monocypher.c", "c/monocypher-ed25519.c", "c/sha256.c", "c/random.c", "c/pq_mlkem.c", "c/pq_mldsa.c"]
 include = ["c"]

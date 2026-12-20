@@ -53,3 +53,10 @@ int hkl_crypto_random(uint8_t *out, size_t size) {
     return 0;
 }
 #endif
+
+int hkl_crypto_random(uint8_t *out, size_t size);
+
+/* What mlkem-native and mldsa-native call for their random bytes. */
+int randombytes(uint8_t *out, size_t size) {
+    return hkl_crypto_random(out, size);
+}

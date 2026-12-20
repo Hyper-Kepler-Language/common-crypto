@@ -441,3 +441,106 @@ public bool ed25519_verify(ref uint8[64] signature, ref uint8[32] public_key, re
     int32 code = unsafe { crypto_ed25519_check((ref signature) as ptr<uint8>, (ref public_key) as ptr<uint8>, (ref message).as_ptr(), (ref message).len() as uint64); };
     return code == 0;
 }
+
+// ----- post-quantum: ML-KEM-768 and ML-DSA-65 -----
+//
+// Key exchange and signatures that stay safe when quantum computers can break
+// X25519 and Ed25519: ML-KEM-768 (FIPS 203) from mlkem-native and ML-DSA-65
+// (FIPS 204) from mldsa-native. Pair each with its classical counterpart and use
+// both, so that the result is safe as long as either holds.
+
+public const int mlkem768_public_key_size = 1184;
+public const int mlkem768_secret_key_size = 2400;
+public const int mlkem768_ciphertext_size = 1088;
+public const int mldsa65_public_key_size = 1952;
+public const int mldsa65_secret_key_size = 4032;
+public const int mldsa65_signature_size = 3309;
+
+// A public key and its secret key, of ML-KEM-768 or of ML-DSA-65.
+public type PostQuantumKeys {
+    public List<uint8> public_key;
+    public List<uint8> secret_key;
+}
+
+// What `mlkem768_encapsulate` gives: the ciphertext for the owner of the secret key,
+// and the shared secret both sides then have.
+public type Encapsulated {
+    public List<uint8> ciphertext;
+    public uint8[32] shared;
+}
+
+// New ML-KEM-768 keys from the system's random bytes.
+public PostQuantumKeys!CryptoError mlkem768_keys() {
+    mut List<uint8> public_key = List::<uint8>::filled(mlkem768_public_key_size, 0);
+    mut List<uint8> secret_key = List::<uint8>::filled(mlkem768_secret_key_size, 0);
+    int32 code = unsafe { hkl_mlkem768_keypair((borrow public_key).as_ptr(), (borrow secret_key).as_ptr()); };
+    if code != 0 {
+        return CryptoError::NoRandomBytes;
+    }
+    return PostQuantumKeys { public_key = move public_key; secret_key = move secret_key; };
+}
+
+// A shared secret for the owner of `public_key`, and the ciphertext that lets that
+// owner find it with `mlkem768_decapsulate`.
+public Encapsulated!CryptoError mlkem768_encapsulate(ref uint8[] public_key) {
+    if (ref public_key).len() != mlkem768_public_key_size {
+        return CryptoError::WrongSize;
+    }
+    mut List<uint8> ciphertext = List::<uint8>::filled(mlkem768_ciphertext_size, 0);
+    mut uint8[32] shared = [0; 32];
+    int32 code = unsafe { hkl_mlkem768_encapsulate((borrow ciphertext).as_ptr(), (borrow shared) as ptr<uint8>, (ref public_key).as_ptr()); };
+    if code != 0 {
+        return CryptoError::WrongSize;
+    }
+    return Encapsulated { ciphertext = move ciphertext; shared = copy shared; };
+}
+
+// The shared secret in `ciphertext`. A changed ciphertext gives another secret, not an
+// error (ML-KEM rejects implicitly): the two sides then simply disagree.
+public uint8[32]!CryptoError mlkem768_decapsulate(ref uint8[] ciphertext, ref uint8[] secret_key) {
+    if (ref ciphertext).len() != mlkem768_ciphertext_size || (ref secret_key).len() != mlkem768_secret_key_size {
+        return CryptoError::WrongSize;
+    }
+    mut uint8[32] shared = [0; 32];
+    int32 code = unsafe { hkl_mlkem768_decapsulate((borrow shared) as ptr<uint8>, (ref ciphertext).as_ptr(), (ref secret_key).as_ptr()); };
+    if code != 0 {
+        return CryptoError::WrongSize;
+    }
+    return shared;
+}
+
+// New ML-DSA-65 keys from the system's random bytes.
+public PostQuantumKeys!CryptoError mldsa65_keys() {
+    mut List<uint8> public_key = List::<uint8>::filled(mldsa65_public_key_size, 0);
+    mut List<uint8> secret_key = List::<uint8>::filled(mldsa65_secret_key_size, 0);
+    int32 code = unsafe { hkl_mldsa65_keypair((borrow public_key).as_ptr(), (borrow secret_key).as_ptr()); };
+    if code != 0 {
+        return CryptoError::NoRandomBytes;
+    }
+    return PostQuantumKeys { public_key = move public_key; secret_key = move secret_key; };
+}
+
+// The ML-DSA-65 signature of `message`, randomized as FIPS 204 recommends. `context`
+// (at most 255 bytes, may be empty) tells uses of one key apart: a signature made
+// with one context does not check with another.
+public List<uint8>!CryptoError mldsa65_sign(ref uint8[] secret_key, ref uint8[] message, ref uint8[] context) {
+    if (ref secret_key).len() != mldsa65_secret_key_size || (ref context).len() > 255 {
+        return CryptoError::WrongSize;
+    }
+    mut List<uint8> signature = List::<uint8>::filled(mldsa65_signature_size, 0);
+    int32 code = unsafe { hkl_mldsa65_sign((borrow signature).as_ptr(), (ref message).as_ptr(), (ref message).len() as uint64, (ref context).as_ptr(), (ref context).len() as uint64, (ref secret_key).as_ptr()); };
+    if code != 0 {
+        return CryptoError::NoRandomBytes;
+    }
+    return signature;
+}
+
+// Whether `signature` is one of `message` with `context` by the secret key of
+// `public_key`.
+public bool mldsa65_verify(ref uint8[] signature, ref uint8[] public_key, ref uint8[] message, ref uint8[] context) {
+    if (ref signature).len() != mldsa65_signature_size || (ref public_key).len() != mldsa65_public_key_size || (ref context).len() > 255 {
+        return false;
+    }
+    int32 code = unsafe { hkl_mldsa65_verify((ref signature).as_ptr(), (ref message).as_ptr(), (ref message).len() as uint64, (ref context).as_ptr(), (ref context).len() as uint64, (ref public_key).as_ptr()); };
+    return code == 0;
+}
